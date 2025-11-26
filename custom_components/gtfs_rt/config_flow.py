@@ -1,10 +1,14 @@
+
 """Config flow for GTFS-RT integration.
 
-This implements a minimal ConfigFlow that collects feed endpoints and provides
-an OptionsFlow to add/edit `departures` entries from the UI. The OptionsFlow
-uses an iterative "add another" pattern to let users add multiple departures.
+Implements:
+- Two-step ConfigFlow: initial connection data, then one-or-many Departures before creating the entry.
+- OptionsFlow: manage Departures after setup (add/edit/delete).
+- Reconfigure step: edit required URLs and related connection settings after setup.
 """
 from __future__ import annotations
+
+from typing import Any
 
 import voluptuous as vol
 
@@ -20,28 +24,33 @@ from .sensor import (
     CONF_ROUTE_DELIMITER,
 )
 
-from typing import Any
-
 DOMAIN = "gtfs_rt"
 
 
 class GTFSRTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    """Config flow for GTFS-RT."""
+
     VERSION = 1
 
-    async def async_step_user(self, user_input: dict | None = None):
-        """Handle the initial step from the user."""
+    def __init__(self) -> None:
+        # Temporary buffers used across steps before entry creation
+        self._data: dict[str, Any] = {}
+        self._departures: list[dict[str, Any]] = []
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None):
+        """Step 1: collect base connection settings."""
         if user_input is not None:
-            # Create the entry with connection info; departures are managed via options
-            data = {
+            # Store base data and proceed to Departures step
+            self._data = {
                 "name": user_input.get("name", "GTFS-RT"),
                 CONF_TRIP_UPDATE_URL: user_input[CONF_TRIP_UPDATE_URL],
                 CONF_VEHICLE_POSITION_URL: user_input.get(CONF_VEHICLE_POSITION_URL, ""),
-                CONF_API_KEY: user_input.get(CONF_API_KEY),
-                CONF_X_API_KEY: user_input.get(CONF_X_API_KEY),
-                CONF_API_KEY_HEADER_NAME: user_input.get(CONF_API_KEY_HEADER_NAME),
-                CONF_ROUTE_DELIMITER: user_input.get(CONF_ROUTE_DELIMITER),
+                CONF_API_KEY: user_input.get(CONF_API_KEY, ""),
+                CONF_X_API_KEY: user_input.get(CONF_X_API_KEY, ""),
+                CONF_API_KEY_HEADER_NAME: user_input.get(CONF_API_KEY_HEADER_NAME, "Authorization"),
+                CONF_ROUTE_DELIMITER: user_input.get(CONF_ROUTE_DELIMITER, ""),
             }
-            return self.async_create_entry(title=user_input.get("name", "GTFS-RT"), data=data)
+            return await self.async_step_departures()
 
         schema = vol.Schema(
             {
@@ -54,83 +63,141 @@ class GTFSRTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_ROUTE_DELIMITER, default=""): str,
             }
         )
-
         return self.async_show_form(step_id="user", data_schema=schema)
 
-
-class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
-    def __init__(self, config_entry):
-        self.config_entry = config_entry
-        # use mutable copy of existing options and data
-        self._options = dict(config_entry.options)
-        self._data = dict(config_entry.data)
-
-    async def async_step_init(self, user_input: dict | None = None):
-        """Main options menu: edit URLs, add/manage departures."""
+    async def async_step_departures(self, user_input: dict[str, Any] | None = None):
+        """Step 2: allow adding one-or-many departure entries before creating the entry."""
         if user_input is not None:
-            action = user_input.get("action")
-            if action == "edit_urls":
-                return await self.async_step_edit_urls()
-            elif action == "add":
-                return await self.async_step_add()
-            elif action == "manage":
-                return await self.async_step_manage()
-            # Save and finish
-            return self.async_create_entry(title="done", data=self._options)
-
-        schema = vol.Schema({
-            vol.Optional("action", default=""): vol.In(["", "edit_urls", "add", "manage"])
-        })
-        departure_count = len(self._options.get("departures", []))
-        desc = f"({departure_count} departure(s) configured)"
-        return self.async_show_form(
-            step_id="init",
-            data_schema=schema,
-            description_placeholders={"status": desc}
-        )
-
-    async def async_step_edit_urls(self, user_input: dict | None = None):
-        """Edit the feed URLs and connection settings."""
-        if user_input is not None:
-            self._data.update({
-                "name": user_input.get("name", self._data.get("name", "GTFS-RT")),
-                CONF_TRIP_UPDATE_URL: user_input[CONF_TRIP_UPDATE_URL],
-                CONF_VEHICLE_POSITION_URL: user_input.get(CONF_VEHICLE_POSITION_URL, ""),
-                CONF_API_KEY: user_input.get(CONF_API_KEY),
-                CONF_X_API_KEY: user_input.get(CONF_X_API_KEY),
-                CONF_API_KEY_HEADER_NAME: user_input.get(CONF_API_KEY_HEADER_NAME),
-                CONF_ROUTE_DELIMITER: user_input.get(CONF_ROUTE_DELIMITER),
-            })
-            # Persist updated entry data (so URLs and name are editable)
-            await self.hass.config_entries.async_update_entry(
-                self.config_entry,
-                data=self._data,
-                title=self._data.get("name", self._data.get(CONF_TRIP_UPDATE_URL, "GTFS-RT")),
+            self._departures.append(
+                {
+                    "name": user_input["name"],
+                    "route": user_input["route"],
+                    "stopid": user_input["stopid"],
+                    "directionid": user_input.get("directionid", "0"),
+                    "icon": user_input.get("icon", "mdi:bus"),
+                    "service_type": user_input.get("service_type", "Service"),
+                }
             )
-            # Return to main menu
-            return await self.async_step_init()
+            if user_input.get("add_another"):
+                # Show another departures form
+                return await self.async_step_departures()
+
+            # Finalize entry creation with data and initial options
+            return self.async_create_entry(
+                title=self._data.get("name", "GTFS-RT"),
+                data=self._data,
+                options={"departures": self._departures},
+            )
 
         schema = vol.Schema(
             {
-                vol.Optional("name", default=self._data.get("name", "GTFS-RT")): str,
-                vol.Required(CONF_TRIP_UPDATE_URL, default=self._data.get(CONF_TRIP_UPDATE_URL)): str,
-                vol.Optional(CONF_VEHICLE_POSITION_URL, default=self._data.get(CONF_VEHICLE_POSITION_URL, "")): str,
-                vol.Optional(CONF_API_KEY, default=self._data.get(CONF_API_KEY, "")): str,
-                vol.Optional(CONF_X_API_KEY, default=self._data.get(CONF_X_API_KEY, "")): str,
-                vol.Optional(CONF_API_KEY_HEADER_NAME, default=self._data.get(CONF_API_KEY_HEADER_NAME, "Authorization")): str,
-                vol.Optional(CONF_ROUTE_DELIMITER, default=self._data.get(CONF_ROUTE_DELIMITER, "")): str,
+                vol.Required("name"): str,
+                vol.Required("route"): str,
+                vol.Required("stopid"): str,
+                vol.Optional("directionid", default="0"): str,
+                vol.Optional("icon", default="mdi:bus"): str,
+                vol.Optional("service_type", default="Service"): str,
+                vol.Optional("add_another", default=False): bool,
             }
         )
-        return self.async_show_form(step_id="edit_urls", data_schema=schema)
+        return self.async_show_form(step_id="departures", data_schema=schema)
 
-    async def async_step_manage(self, user_input: dict | None = None):
-        """List and allow deletion of existing departures."""
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None):
+        """Edit required configuration (URLs, API headers) after setup."""
+        # Try to get the entry via helper when available, else fall back to context
+        entry = None
+        if hasattr(self, "_get_reconfigure_entry"):
+            entry = self._get_reconfigure_entry()  # type: ignore[attr-defined]
+        if entry is None and "entry_id" in self.context:
+            entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+
+        if entry is None:
+            # Abort if we cannot resolve the entry being reconfigured
+            return self.async_abort(reason="reconfigure_entry_not_found")
+
+        current = dict(entry.data)
+        if user_input is not None:
+            data_updates = {
+                "name": user_input.get("name", current.get("name", "GTFS-RT")),
+                CONF_TRIP_UPDATE_URL: user_input[CONF_TRIP_UPDATE_URL],
+                CONF_VEHICLE_POSITION_URL: user_input.get(CONF_VEHICLE_POSITION_URL, ""),
+                CONF_API_KEY: user_input.get(CONF_API_KEY, ""),
+                CONF_X_API_KEY: user_input.get(CONF_X_API_KEY, ""),
+                CONF_API_KEY_HEADER_NAME: user_input.get(CONF_API_KEY_HEADER_NAME, "Authorization"),
+                CONF_ROUTE_DELIMITER: user_input.get(CONF_ROUTE_DELIMITER, ""),
+            }
+
+            # Persist and reload
+            self.hass.config_entries.async_update_entry(
+                entry,
+                data=data_updates,
+                title=data_updates.get("name") or entry.title,
+            )
+            await self.hass.config_entries.async_reload(entry.entry_id)
+            return self.async_abort(reason="reconfigure_successful")
+
+        schema = vol.Schema(
+            {
+                vol.Optional("name", default=current.get("name", "GTFS-RT")): str,
+                vol.Required(CONF_TRIP_UPDATE_URL, default=current.get(CONF_TRIP_UPDATE_URL, "")): str,
+                vol.Optional(
+                    CONF_VEHICLE_POSITION_URL, default=current.get(CONF_VEHICLE_POSITION_URL, "")
+                ): str,
+                vol.Optional(CONF_API_KEY, default=current.get(CONF_API_KEY, "")): str,
+                vol.Optional(CONF_X_API_KEY, default=current.get(CONF_X_API_KEY, "")): str,
+                vol.Optional(
+                    CONF_API_KEY_HEADER_NAME, default=current.get(CONF_API_KEY_HEADER_NAME, "Authorization")
+                ): str,
+                vol.Optional(CONF_ROUTE_DELIMITER, default=current.get(CONF_ROUTE_DELIMITER, "")): str,
+            }
+        )
+        return self.async_show_form(step_id="reconfigure", data_schema=schema)
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        """Expose options flow. Do not set self.config_entry manually."""
+        return GTFSRTOptionsFlowHandler()
+
+
+class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
+    """Options flow to add/edit/delete departures after setup."""
+
+    def __init__(self) -> None:
+        # Will be populated in init step from self.config_entry
+        self._options: dict[str, Any] = {}
+        self._data: dict[str, Any] = {}
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None):
+        """Main options menu: add/manage departures."""
+        # Load current state on entry into the flow
+        self._options = dict(self.config_entry.options)
+        self._data = dict(self.config_entry.data)
+
+        if user_input is not None:
+            action = user_input.get("action")
+            if action == "add":
+                return await self.async_step_add()
+            if action == "manage":
+                return await self.async_step_manage()
+            # Finish with no change
+            return self.async_create_entry(title="done", data=self._options)
+
+        departure_count = len(self._options.get("departures", []))
+        schema = vol.Schema(
+            {
+                vol.Optional("action", default=""): vol.In(["", "add", "manage"]),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)
+
+    async def async_step_manage(self, user_input: dict[str, Any] | None = None):
+        """List and allow deletion or editing of existing departures."""
         departures = self._options.get("departures", [])
         if not departures:
-            # No departures to manage, return to init
             return await self.async_step_init()
+
         if user_input is not None:
-            # Manage action selection: edit / delete / back
             action = user_input.get("action")
             index = user_input.get("index")
             if action == "back":
@@ -139,7 +206,7 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 if isinstance(index, int) and 0 <= index < len(departures):
                     departures.pop(index)
                     self._options["departures"] = departures
-                    # persist options immediately
+                    # Persist immediately
                     await self.hass.config_entries.async_update_entry(
                         self.config_entry, options=self._options
                     )
@@ -149,20 +216,17 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                     return await self.async_step_edit(index)
                 return await self.async_step_manage()
 
-        # Build a list of departure descriptions and allow selection
         choices = {i: dep.get("name", f"Departure {i}") for i, dep in enumerate(departures)}
         indices = list(choices.keys())
-        schema = vol.Schema({
-            vol.Required("action", default="edit"): vol.In(["edit", "delete", "back"]),
-            vol.Required("index", default=indices[0]): vol.In(indices),
-        })
-        return self.async_show_form(
-            step_id="manage",
-            data_schema=schema,
-            description_placeholders={"list": "\n".join(f"{i}: {v}" for i, v in choices.items())},
+        schema = vol.Schema(
+            {
+                vol.Required("action", default="edit"): vol.In(["edit", "delete", "back"]),
+                vol.Required("index", default=indices[0]): vol.In(indices),
+            }
         )
+        return self.async_show_form(step_id="manage", data_schema=schema)
 
-    async def async_step_edit(self, index: int, user_input: dict | None = None):
+    async def async_step_edit(self, index: int, user_input: dict[str, Any] | None = None):
         """Edit a specific departure by index."""
         departures = self._options.get("departures", [])
         if index is None or index < 0 or index >= len(departures):
@@ -170,7 +234,6 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
 
         current = departures[index]
         if user_input is not None:
-            # update the selected departure
             departures[index] = {
                 "name": user_input["name"],
                 "route": user_input["route"],
@@ -180,7 +243,6 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 "service_type": user_input.get("service_type", "Service"),
             }
             self._options["departures"] = departures
-            # persist options immediately
             await self.hass.config_entries.async_update_entry(
                 self.config_entry, options=self._options
             )
@@ -198,8 +260,8 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
         )
         return self.async_show_form(step_id="edit", data_schema=schema)
 
-    async def async_step_add(self, user_input: dict | None = None):
-        """Add a single departure entry; repeat until user finishes."""
+    async def async_step_add(self, user_input: dict[str, Any] | None = None):
+        """Add a single departure; repeat until the user finishes."""
         if user_input is not None:
             dep = {
                 "name": user_input["name"],
@@ -210,13 +272,11 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 "service_type": user_input.get("service_type", "Service"),
             }
             self._options.setdefault("departures", []).append(dep)
-            # persist options immediately
             await self.hass.config_entries.async_update_entry(
                 self.config_entry, options=self._options
             )
             if user_input.get("add_another"):
                 return await self.async_step_add()
-            # Return to main menu instead of finishing
             return await self.async_step_init()
 
         schema = vol.Schema(
@@ -230,9 +290,3 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 vol.Optional("add_another", default=False): bool,
             }
         )
-        return self.async_show_form(step_id="add", data_schema=schema)
-
-
-@callback
-def async_get_options_flow(entry):
-    return GTFSRTOptionsFlowHandler(entry)
