@@ -181,6 +181,23 @@ class PublicTransportSensor(Entity):
     def name(self):
         return self._name
 
+    @property
+    def unique_id(self):
+        """Return a stable unique ID for this sensor.
+
+        This ID is used by Home Assistant to uniquely identify entities in the UI.
+        We generate it from the configured name and the configured routes/stops.
+        """
+        # simple slugify: keep alphanumerics and replace others with _
+        def _slug(s: str) -> str:
+            return "".join(c if c.isalnum() else "_" for c in str(s)).lower()
+
+        # use name + joined routes + joined stops to form the id
+        routes_part = "-".join(self._routes) if hasattr(self, "_routes") else self._route
+        stops_part = "-".join(self._stops) if hasattr(self, "_stops") else self._stop
+        raw = f"gtfs_rt_{self._name}_{routes_part}_{stops_part}"
+        return _slug(raw)
+
     def _get_next_services(self):
         # Aggregate stop details across configured routes and stops.
         services = []
