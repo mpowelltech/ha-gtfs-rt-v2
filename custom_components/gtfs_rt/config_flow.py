@@ -101,6 +101,12 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 CONF_API_KEY_HEADER_NAME: user_input.get(CONF_API_KEY_HEADER_NAME),
                 CONF_ROUTE_DELIMITER: user_input.get(CONF_ROUTE_DELIMITER),
             })
+            # Persist updated entry data (so URLs and name are editable)
+            await self.hass.config_entries.async_update_entry(
+                self.config_entry,
+                data=self._data,
+                title=self._data.get("name", self._data.get(CONF_TRIP_UPDATE_URL, "GTFS-RT")),
+            )
             # Return to main menu
             return await self.async_step_init()
 
@@ -127,9 +133,15 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
         if user_input is not None:
             # Delete selected departure by index
             to_delete = user_input.get("delete_index")
-            if to_delete is not None and 0 <= to_delete < len(departures):
+            if to_delete == "back":
+                return await self.async_step_init()
+            if to_delete is not None and isinstance(to_delete, int) and 0 <= to_delete < len(departures):
                 departures.pop(to_delete)
                 self._options["departures"] = departures
+                # persist options immediately
+                await self.hass.config_entries.async_update_entry(
+                    self.config_entry, options=self._options
+                )
             return await self.async_step_manage()
 
         # Build a list of departure descriptions and allow selection
@@ -155,6 +167,10 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 "service_type": user_input.get("service_type", "Service"),
             }
             self._options.setdefault("departures", []).append(dep)
+            # persist options immediately
+            await self.hass.config_entries.async_update_entry(
+                self.config_entry, options=self._options
+            )
             if user_input.get("add_another"):
                 return await self.async_step_add()
             # Return to main menu instead of finishing
