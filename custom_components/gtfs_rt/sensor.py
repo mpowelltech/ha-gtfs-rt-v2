@@ -130,6 +130,54 @@ def setup_platform(hass, config, add_devices, discovery_info=None):
     add_devices(sensors)
 
 
+async def async_setup_entry(hass, entry, async_add_entities):
+    """Set up sensors for a config entry (UI-managed).
+
+    The config entry `data` contains connection info (trip/vehicle urls, headers)
+    while `options` contains the list of `departures` that the user configured
+    via the OptionsFlow.
+    """
+    data = entry.data
+    options = entry.options
+
+    trip_update_url = data.get(CONF_TRIP_UPDATE_URL)
+    vehicle_position_url = data.get(CONF_VEHICLE_POSITION_URL)
+    route_delimiter = data.get(CONF_ROUTE_DELIMITER)
+    api_key = data.get(CONF_API_KEY)
+    x_api_key = data.get(CONF_X_API_KEY)
+    api_key_header = data.get(CONF_API_KEY_HEADER_NAME)
+
+    shared = PublicTransportData(
+        trip_update_url,
+        vehicle_position_url,
+        route_delimiter,
+        api_key,
+        x_api_key,
+        api_key_header,
+    )
+
+    departures = options.get(CONF_DEPARTURES, [])
+    # If options empty, allow initial data-based departures (legacy)
+    if not departures and data.get(CONF_DEPARTURES):
+        departures = data.get(CONF_DEPARTURES)
+
+    sensors = []
+    for departure in departures:
+        sensors.append(
+            PublicTransportSensor(
+                shared,
+                departure.get(CONF_STOP_ID),
+                departure.get(CONF_ROUTE),
+                departure.get(CONF_DIRECTION_ID, DEFAULT_DIRECTION),
+                departure.get(CONF_ICON, DEFAULT_ICON),
+                departure.get(CONF_SERVICE_TYPE, DEFAULT_SERVICE),
+                departure.get(CONF_NAME),
+            )
+        )
+
+    async_add_entities(sensors, True)
+
+
 def get_gtfs_feed_entities(url: str, headers, label: str):
     feed = gtfs_realtime_pb2.FeedMessage()  # type: ignore
 
