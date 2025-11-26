@@ -1,5 +1,6 @@
 {
     "domain": "gtfs_rt",
+    "config_flow": true,
     "name": "GTFS-Realtime",
     "documentation": "https://github.com/mark1foley/ha-gtfs-rt-v2",
     "issue_tracker": "https://github.com/mark1foley/ha-gtfs-rt-v2/issues",
