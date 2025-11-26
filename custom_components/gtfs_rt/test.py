@@ -11,7 +11,7 @@ import logging
 import sys
 
 import yaml
-from schema import Optional, Schema, SchemaError
+from schema import Optional, Schema, SchemaError, Or
 from sensor import (
     CONF_API_KEY,
     CONF_API_KEY_HEADER_NAME,
@@ -48,8 +48,10 @@ PLATFORM_SCHEMA = Schema(
         CONF_DEPARTURES: [
             {
                 CONF_NAME: str,
-                CONF_STOP_ID: str,
-                CONF_ROUTE: str,
+                # accept single stop id or list of stop ids
+                CONF_STOP_ID: Or(str, [str]),
+                # accept single route id or list of route ids
+                CONF_ROUTE: Or(str, [str]),
                 Optional(CONF_DIRECTION_ID): str,
                 Optional(CONF_SERVICE_TYPE): str,
                 Optional(CONF_ICON): str,

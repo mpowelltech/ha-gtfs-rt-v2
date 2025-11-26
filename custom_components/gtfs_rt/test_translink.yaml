@@ -2,6 +2,11 @@ trip_update_url: 'https://gtfsrt.api.translink.com.au/api/realtime/SEQ/TripUpdat
 vehicle_position_url: 'https://gtfsrt.api.translink.com.au/api/realtime/SEQ/VehiclePositions'
 route_delimiter: '-'
 departures:
-- name: 'Ferny Grove Train'
-  route: BNFG
-  stopid: '600195'
+- name: 'Oxford Park to City (FGBN/FGBR)'
+  # both FGBN and FGBR serve the same origin -> city; prefer earliest
+  route: [FGBN, FGBR]
+  stopid: '600383'
+- name: 'Central to Ferny Grove (BNFG/BRFG platforms)'
+  # train can arrive on platform 3 or 4; allow either stop id and either route
+  route: [BNFG, BRFG]
+  stopid: ['600016', '600020']

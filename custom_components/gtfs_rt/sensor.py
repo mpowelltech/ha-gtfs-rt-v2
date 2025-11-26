@@ -20,6 +20,8 @@ ATTR_DUE_IN = "Due in"
 ATTR_DUE_AT = "Due at"
 ATTR_NEXT_UP = "Next Service"
 ATTR_ICON = "Icon"
+ATTR_SELECTED_ROUTE = "Selected Route"
+ATTR_SELECTED_STOP = "Selected Stop"
 
 CONF_API_KEY = "api_key"
 CONF_X_API_KEY = "x_api_key"
@@ -56,8 +58,10 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
         vol.Optional(CONF_DEPARTURES): [
             {
                 vol.Required(CONF_NAME): cv.string,
-                vol.Required(CONF_STOP_ID): cv.string,
-                vol.Required(CONF_ROUTE): cv.string,
+                # support either a single stop id or a list of stop ids
+                vol.Required(CONF_STOP_ID): vol.Any(cv.string, [cv.string]),
+                # support either a single route id or a list of route ids
+                vol.Required(CONF_ROUTE): vol.Any(cv.string, [cv.string]),
                 vol.Optional(
                     CONF_DIRECTION_ID,
                     default=DEFAULT_DIRECTION,  # type: ignore
@@ -154,8 +158,20 @@ class PublicTransportSensor(Entity):
         """Initialize the sensor."""
         self.data = data
         self._name = name
-        self._stop = stop
-        self._route = route
+        # normalize stop and route to lists for flexible config
+        if isinstance(stop, list):
+            self._stops = stop
+        else:
+            self._stops = [stop]
+
+        if isinstance(route, list):
+            self._routes = route
+        else:
+            self._routes = [route]
+
+        # for backwards-compat and templates, expose the first values
+        self._stop = self._stops[0]
+        self._route = self._routes[0]
         self._direction = direction
         self._icon = icon
         self._service_type = service_type
@@ -166,11 +182,25 @@ class PublicTransportSensor(Entity):
         return self._name
 
     def _get_next_services(self):
-        return (
-            self.data.info.get(self._route, {})
-            .get(self._direction, {})
-            .get(self._stop, [])
-        )
+        # Aggregate stop details across configured routes and stops.
+        services = []
+        for route in self._routes:
+            route_dict = self.data.info.get(route, {})
+            # if a specific direction configured use only that, else all directions
+            directions = (
+                [self._direction]
+                if self._direction is not None
+                else list(route_dict.keys())
+            )
+            for direction in directions:
+                stops_map = route_dict.get(direction, {})
+                for stop in self._stops:
+                    stop_list = stops_map.get(stop, [])
+                    services.extend(stop_list)
+
+        # sort by arrival time
+        services.sort(key=lambda s: s.arrival_time)
+        return services
 
     @property
     def state(self):
@@ -187,10 +217,11 @@ class PublicTransportSensor(Entity):
         """Return the state attributes."""
         next_services = self._get_next_services()
         ATTR_NEXT_UP = "Next " + self._service_type
+        # show configured selections (all routes/stops) as comma-separated
         attrs = {
             ATTR_DUE_IN: self.state,
-            ATTR_STOP_ID: self._stop,
-            ATTR_ROUTE: self._route,
+            ATTR_STOP_ID: ", ".join(self._stops),
+            ATTR_ROUTE: ", ".join(self._routes),
             ATTR_DIRECTION_ID: self._direction,
         }
         if len(next_services) > 0:
@@ -202,6 +233,12 @@ class PublicTransportSensor(Entity):
             if next_services[0].position:
                 attrs[ATTR_LATITUDE] = next_services[0].position.latitude
                 attrs[ATTR_LONGITUDE] = next_services[0].position.longitude
+            # expose which configured route/stop produced the selected next service
+            try:
+                attrs[ATTR_SELECTED_ROUTE] = next_services[0].route
+                attrs[ATTR_SELECTED_STOP] = next_services[0].stop_id
+            except Exception:
+                pass
         if len(next_services) > 1:
             attrs[ATTR_NEXT_UP] = (
                 next_services[1].arrival_time.strftime(TIME_STR_FORMAT)
@@ -228,8 +265,9 @@ class PublicTransportSensor(Entity):
         self.data.update()
         log_info(["Sensor Update:"], 0)
         log_info(["Name", self._name], 1)
-        log_info([ATTR_ROUTE, self._route], 1)
-        log_info([ATTR_STOP_ID, self._stop], 1)
+        # Log the full configured selections as comma-separated lists
+        log_info([ATTR_ROUTE, ", ".join(self._routes)], 1)
+        log_info([ATTR_STOP_ID, ", ".join(self._stops)], 1)
         log_info([ATTR_DIRECTION_ID, self._direction], 1)
         log_info([ATTR_ICON, self._icon], 1)
         log_info(["Service Type", self._service_type], 1)
@@ -257,6 +295,20 @@ class PublicTransportSensor(Entity):
             )
         except KeyError:
             log_info([ATTR_LONGITUDE, "not defined"], 1)
+
+        # Log which configured selection produced the earliest service
+        try:
+            log_info(
+                [ATTR_SELECTED_ROUTE, self.extra_state_attributes[ATTR_SELECTED_ROUTE]],
+                1,
+            )
+            log_info(
+                [ATTR_SELECTED_STOP, self.extra_state_attributes[ATTR_SELECTED_STOP]],
+                1,
+            )
+        except KeyError:
+            log_info([ATTR_SELECTED_ROUTE, "not defined"], 1)
+            log_info([ATTR_SELECTED_STOP, "not defined"], 1)
 
         try:
             log_info(
@@ -312,9 +364,11 @@ class PublicTransportData(object):
         """Get the latest data."""
 
         class StopDetails:
-            def __init__(self, arrival_time, position):
+            def __init__(self, arrival_time, position, route_id, stop_id):
                 self.arrival_time = arrival_time
                 self.position = position
+                self.route = route_id
+                self.stop_id = stop_id
 
         departure_times = {}
 
@@ -417,6 +471,8 @@ class PublicTransportData(object):
                             vehicle_positions.get(
                                 entity.trip_update.trip.trip_id
                             ),
+                            route_id,
+                            stop_id,
                         )
                         departure_times[route_id][direction_id][
                             stop_id

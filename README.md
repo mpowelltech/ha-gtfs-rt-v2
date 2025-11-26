@@ -31,6 +31,9 @@ sensor:
     route_delimiter: '-'
     departures:
     - name: Ferny Grove Train
+      # `route` and `stopid` accept either a single value or a list of values.
+      # When a list is provided the sensor will show the earliest matching service
+      # across the configured routes/stops.
       route: BNFG
       stopid: 600196
       icon: mdi:train
@@ -75,10 +78,20 @@ Configuration variables:
 - **departures** (*Required*): A list of routes and departure locations to watch
 - **name** (*Required*): The name of the sensor in HA.  When displaying on the map card HA generates the name using the first letters of the first 3 words.  So, 1<space>0<space>7<space>Bus shows as "107" on the map.  Different labels can be defined when displaying the sensor on an entiry card etc.
 - **route** (*Required*): The name of the gtfs route (if route_delimiter is used, the text before the delimiter)
-- **stopid** (*Required*): The stopid for the location you want etas for
+ - **route** (*Required*): The name of the gtfs route (if `route_delimiter` is used, the text before the delimiter). Accepts either a single string or a YAML list of route ids. If a list is provided the sensor aggregates departures across those routes and returns the earliest match.
+ - **stopid** (*Required*): The stopid for the location you want etas for. Accepts either a single string or a YAML list of stop ids (useful when a station has multiple platform stop ids).
 - **directionid** (*Optional*): Supports the direction_id from the GTFS feed trips.txt file, which indicates the direction of travel.  Use when the stops are direction neutral. **Caution:** Although added to the GTFS specification thein 2015, the direction_id field is still classified as *experimental*.  So there may be variations in implementation between providers or its use may be subject to change.
 - **icon** (*Optional*): The icon used in HA for the sensor (default is mdi:bus if non supplied)
 - **service_type** (*Optional*): The name used when created the "Next <service type>" attribute for the sensor in HA.  For example, Next Bus, Next Ferry etc etc (default is "Next Service" if non supplied)
+
+New attributes and behavior
+
+- When `route` or `stopid` is a list the sensor aggregates matching departures across all configured values and selects the earliest arrival. This means you can collapse multiple nearly-identical sensors (e.g. platform 3 vs 4, or two route variants that both serve your stop) into a single sensor that shows the earliest option.
+- The sensor's attributes include `Route` and `Stop ID` which list all configured values as comma-separated strings. Two new attributes are exposed when an earliest service is found:
+  - `Selected Route`: the route id from the configured list that produced the earliest arrival
+  - `Selected Stop`: the stop id from the configured list that produced the earliest arrival
+
+These changes are backward compatible: `route` and `stopid` may still be single strings as before.
 
 ## Screenshot
 
@@ -98,6 +111,17 @@ As it can be time-consuming performing troubleshooting in Home Assistant, a test
 Usage:
 ```
 test.py -f <yaml file> -d INFO|DEBUG { -l <outfile log file> }
+```
+
+Quick local setup (recommended)
+
+```
+cd custom_components/gtfs_rt
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install gtfs-realtime-bindings==1.0.0 pyyaml schema requests
+python3 test.py -f test_translink.yaml -d DEBUG
 ```
 
 ## Reporting an Issue
