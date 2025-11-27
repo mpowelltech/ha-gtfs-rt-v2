@@ -1,19 +1,27 @@
 
 """Config flow for GTFS-RT integration.
 
-Implements:
-- Two-step ConfigFlow: initial connection data, then one-or-many Departures before creating the entry.
-- OptionsFlow: manage Departures after setup (add/edit/delete).
-- Reconfigure step: edit required URLs and related connection settings after setup.
+Two-step ConfigFlow:
+  1) Collect connection settings
+  2) Collect one-or-many Departures, then create the entry
+
+OptionsFlow:
+  - Add, edit, and delete Departures after setup
+  - Uses a labeled selector that shows name + route/stop and returns a stable id
+
+Reconfigure:
+  - Edit required connection settings later via a reconfigure step
 """
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.helpers import selector
 
 from .sensor import (
     CONF_TRIP_UPDATE_URL,
@@ -70,6 +78,7 @@ class GTFSRTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._departures.append(
                 {
+                    "id": uuid4().hex,
                     "name": user_input["name"],
                     "route": user_input["route"],
                     "stopid": user_input["stopid"],
@@ -104,7 +113,6 @@ class GTFSRTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None):
         """Edit required configuration (URLs, API headers) after setup."""
-        # Try to get the entry via helper when available, else fall back to context
         entry = None
         if hasattr(self, "_get_reconfigure_entry"):
             entry = self._get_reconfigure_entry()  # type: ignore[attr-defined]
@@ -112,7 +120,6 @@ class GTFSRTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
 
         if entry is None:
-            # Abort if we cannot resolve the entry being reconfigured
             return self.async_abort(reason="reconfigure_entry_not_found")
 
         current = dict(entry.data)
@@ -161,15 +168,15 @@ class GTFSRTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
-    """Options flow to add/edit/delete departures after setup."""
+    """Options flow to add, edit, and delete departures after setup."""
 
     def __init__(self) -> None:
-        # Will be populated in init step from self.config_entry
         self._options: dict[str, Any] = {}
         self._data: dict[str, Any] = {}
+        self._edit_id: str | None = None
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
-        """Main options menu: add/manage departures."""
+        """Main options menu: add or manage departures."""
         # Load current state on entry into the flow
         self._options = dict(self.config_entry.options)
         self._data = dict(self.config_entry.data)
@@ -183,87 +190,18 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
             # Finish with no change
             return self.async_create_entry(title="done", data=self._options)
 
-        departure_count = len(self._options.get("departures", []))
         schema = vol.Schema(
             {
-                vol.Optional("action", default=""): vol.In(["", "add", "manage"]),
+                vol.Required("action", default="add"): vol.In(["add", "manage"]),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
-
-    async def async_step_manage(self, user_input: dict[str, Any] | None = None):
-        """List and allow deletion or editing of existing departures."""
-        departures = self._options.get("departures", [])
-        if not departures:
-            return await self.async_step_init()
-
-        if user_input is not None:
-            action = user_input.get("action")
-            index = user_input.get("index")
-            if action == "back":
-                return await self.async_step_init()
-            if action == "delete":
-                if isinstance(index, int) and 0 <= index < len(departures):
-                    departures.pop(index)
-                    self._options["departures"] = departures
-                    # Persist immediately
-                    await self.hass.config_entries.async_update_entry(
-                        self.config_entry, options=self._options
-                    )
-                return await self.async_step_manage()
-            if action == "edit":
-                if isinstance(index, int) and 0 <= index < len(departures):
-                    return await self.async_step_edit(index)
-                return await self.async_step_manage()
-
-        choices = {i: dep.get("name", f"Departure {i}") for i, dep in enumerate(departures)}
-        indices = list(choices.keys())
-        schema = vol.Schema(
-            {
-                vol.Required("action", default="edit"): vol.In(["edit", "delete", "back"]),
-                vol.Required("index", default=indices[0]): vol.In(indices),
-            }
-        )
-        return self.async_show_form(step_id="manage", data_schema=schema)
-
-    async def async_step_edit(self, index: int, user_input: dict[str, Any] | None = None):
-        """Edit a specific departure by index."""
-        departures = self._options.get("departures", [])
-        if index is None or index < 0 or index >= len(departures):
-            return await self.async_step_manage()
-
-        current = departures[index]
-        if user_input is not None:
-            departures[index] = {
-                "name": user_input["name"],
-                "route": user_input["route"],
-                "stopid": user_input["stopid"],
-                "directionid": user_input.get("directionid", "0"),
-                "icon": user_input.get("icon", "mdi:bus"),
-                "service_type": user_input.get("service_type", "Service"),
-            }
-            self._options["departures"] = departures
-            await self.hass.config_entries.async_update_entry(
-                self.config_entry, options=self._options
-            )
-            return await self.async_step_manage()
-
-        schema = vol.Schema(
-            {
-                vol.Required("name", default=current.get("name", "")): str,
-                vol.Required("route", default=current.get("route", "")): str,
-                vol.Required("stopid", default=current.get("stopid", "")): str,
-                vol.Optional("directionid", default=current.get("directionid", "0")): str,
-                vol.Optional("icon", default=current.get("icon", "mdi:bus")): str,
-                vol.Optional("service_type", default=current.get("service_type", "Service")): str,
-            }
-        )
-        return self.async_show_form(step_id="edit", data_schema=schema)
 
     async def async_step_add(self, user_input: dict[str, Any] | None = None):
         """Add a single departure; repeat until the user finishes."""
         if user_input is not None:
             dep = {
+                "id": uuid4().hex,
                 "name": user_input["name"],
                 "route": user_input["route"],
                 "stopid": user_input["stopid"],
@@ -272,9 +210,8 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 "service_type": user_input.get("service_type", "Service"),
             }
             self._options.setdefault("departures", []).append(dep)
-            await self.hass.config_entries.async_update_entry(
-                self.config_entry, options=self._options
-            )
+            # async_update_entry is synchronous, do not await
+            self.hass.config_entries.async_update_entry(self.config_entry, options=self._options)
             if user_input.get("add_another"):
                 return await self.async_step_add()
             return await self.async_step_init()
@@ -288,5 +225,87 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 vol.Optional("icon", default="mdi:bus"): str,
                 vol.Optional("service_type", default="Service"): str,
                 vol.Optional("add_another", default=False): bool,
+            }
+        )
+        return self.async_show_form(step_id="add", data_schema=schema)
+
+    async def async_step_manage(self, user_input: dict[str, Any] | None = None):
+        """List and allow deletion or editing of existing departures."""
+        departures = self._options.get("departures", [])
+        if not departures:
+            return await self.async_step_init()
+
+        if user_input is not None:
+            action = user_input.get("action")
+            dep_id = user_input.get("departure_id")
+
+            if action == "back":
+                return await self.async_step_init()
+
+            if action == "delete" and isinstance(dep_id, str):
+                self._options["departures"] = [d for d in departures if d.get("id") != dep_id]
+                self.hass.config_entries.async_update_entry(self.config_entry, options=self._options)
+                return await self.async_step_manage()
+
+            if action == "edit" and isinstance(dep_id, str):
+                self._edit_id = dep_id
+                return await self.async_step_edit()
+
+            return await self.async_step_manage()
+
+        # Build labeled choices for selector
+        choices = [
+            selector.SelectOptionDict(
+                value=dep["id"],
+                label=f"{dep.get('name','')} [{dep.get('route','')}/{dep.get('stopid','')}]",
+            )
+            for dep in departures
+        ]
+
+        schema = vol.Schema(
+            {
+                vol.Required("action", default="edit"): vol.In(["edit", "delete", "back"]),
+                vol.Required("departure_id"): selector.SelectSelector(
+                    selector.SelectSelectorConfig(options=choices, mode="dropdown")
+                ),
+            }
+        )
+        return self.async_show_form(step_id="manage", data_schema=schema)
+
+    async def async_step_edit(self, user_input: dict[str, Any] | None = None):
+        """Edit a specific departure selected in manage step."""
+        departures = self._options.get("departures", [])
+        if not isinstance(self._edit_id, str):
+            return await self.async_step_manage()
+
+        idx = next((i for i, d in enumerate(departures) if d.get("id") == self._edit_id), None)
+        if idx is None:
+            return await self.async_step_manage()
+
+        current = departures[idx]
+
+        if user_input is not None:
+            departures[idx] = {
+                "id": self._edit_id,  # preserve id
+                "name": user_input["name"],
+                "route": user_input["route"],
+                "stopid": user_input["stopid"],
+                "directionid": user_input.get("directionid", "0"),
+                "icon": user_input.get("icon", "mdi:bus"),
+                "service_type": user_input.get("service_type", "Service"),
+            }
+            self._options["departures"] = departures
+            self.hass.config_entries.async_update_entry(self.config_entry, options=self._options)
+            self._edit_id = None
+            return await self.async_step_manage()
+
+        schema = vol.Schema(
+            {
+                vol.Required("name", default=current.get("name", "")): str,
+                vol.Required("route", default=current.get("route", "")): str,
+                vol.Required("stopid", default=current.get("stopid", "")): str,
+                vol.Optional("directionid", default=current.get("directionid", "0")): str,
+                vol.Optional("icon", default=current.get("icon", "mdi:bus")): str,
+                vol.Optional("service_type", default=current.get("service_type", "Service")): str,
             }
         )

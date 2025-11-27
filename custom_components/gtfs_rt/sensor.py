@@ -1,3 +1,4 @@
+
 import logging
 from datetime import datetime, timedelta
 
@@ -10,6 +11,9 @@ from homeassistant.components.sensor import PLATFORM_SCHEMA
 from homeassistant.const import ATTR_LATITUDE, ATTR_LONGITUDE, CONF_NAME
 from homeassistant.helpers.entity import Entity
 from homeassistant.util import Throttle
+
+# NEW: coordinator imports
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, CoordinatorEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,7 +55,7 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
         vol.Optional(CONF_X_API_KEY): cv.string,
         vol.Optional(
             CONF_API_KEY_HEADER_NAME,
-            default=DEFAULT_API_KEY_HEADER_NAME, # type: ignore
+            default=DEFAULT_API_KEY_HEADER_NAME,  # type: ignore
         ): cv.string,
         vol.Optional(CONF_VEHICLE_POSITION_URL): cv.string,
         vol.Optional(CONF_ROUTE_DELIMITER): cv.string,
@@ -117,13 +121,15 @@ def setup_platform(hass, config, add_devices, discovery_info=None):
     for departure in config.get(CONF_DEPARTURES):
         sensors.append(
             PublicTransportSensor(
-                data,
-                departure.get(CONF_STOP_ID),
-                departure.get(CONF_ROUTE),
-                departure.get(CONF_DIRECTION_ID),
-                departure.get(CONF_ICON),
-                departure.get(CONF_SERVICE_TYPE),
-                departure.get(CONF_NAME),
+                # legacy path does not use coordinator
+                coordinator=None,
+                data=data,
+                stop=departure.get(CONF_STOP_ID),
+                route=departure.get(CONF_ROUTE),
+                direction=departure.get(CONF_DIRECTION_ID),
+                icon=departure.get(CONF_ICON),
+                service_type=departure.get(CONF_SERVICE_TYPE),
+                name=departure.get(CONF_NAME),
             )
         )
 
@@ -156,6 +162,21 @@ async def async_setup_entry(hass, entry, async_add_entities):
         api_key_header,
     )
 
+    # Coordinator that refreshes PublicTransportData in the executor
+    async def _async_fetch():
+        await hass.async_add_executor_job(shared.update)
+        return shared.info
+
+    coordinator = DataUpdateCoordinator(
+        hass,
+        _LOGGER,
+        name="gtfs_rt",
+        update_method=_async_fetch,
+        update_interval=MIN_TIME_BETWEEN_UPDATES,
+    )
+
+    await coordinator.async_config_entry_first_refresh()
+
     departures = options.get(CONF_DEPARTURES, [])
     # If options empty, allow initial data-based departures (legacy)
     if not departures and data.get(CONF_DEPARTURES):
@@ -165,13 +186,14 @@ async def async_setup_entry(hass, entry, async_add_entities):
     for departure in departures:
         sensors.append(
             PublicTransportSensor(
-                shared,
-                departure.get(CONF_STOP_ID),
-                departure.get(CONF_ROUTE),
-                departure.get(CONF_DIRECTION_ID, DEFAULT_DIRECTION),
-                departure.get(CONF_ICON, DEFAULT_ICON),
-                departure.get(CONF_SERVICE_TYPE, DEFAULT_SERVICE),
-                departure.get(CONF_NAME),
+                coordinator=coordinator,
+                data=shared,
+                stop=departure.get(CONF_STOP_ID),
+                route=departure.get(CONF_ROUTE),
+                direction=departure.get(CONF_DIRECTION_ID, DEFAULT_DIRECTION),
+                icon=departure.get(CONF_ICON, DEFAULT_ICON),
+                service_type=departure.get(CONF_SERVICE_TYPE, DEFAULT_SERVICE),
+                name=departure.get(CONF_NAME),
             )
         )
 
@@ -199,11 +221,15 @@ def get_gtfs_feed_entities(url: str, headers, label: str):
     return feed.entity
 
 
-class PublicTransportSensor(Entity):
+class PublicTransportSensor(CoordinatorEntity, Entity):
     """Implementation of a public transport sensor."""
 
-    def __init__(self, data, stop, route, direction, icon, service_type, name):
+    def __init__(self, coordinator, data, stop, route, direction, icon, service_type, name):
         """Initialize the sensor."""
+        # NEW: initialize coordinator if provided
+        if coordinator is not None:
+            super().__init__(coordinator)
+
         self.data = data
         self._name = name
         # normalize stop and route to lists for flexible config
@@ -223,7 +249,7 @@ class PublicTransportSensor(Entity):
         self._direction = direction
         self._icon = icon
         self._service_type = service_type
-        self.update()
+        # REMOVED: self.update() to avoid blocking I/O in event loop
 
     @property
     def name(self):
@@ -250,7 +276,8 @@ class PublicTransportSensor(Entity):
         # Aggregate stop details across configured routes and stops.
         services = []
         for route in self._routes:
-            route_dict = self.data.info.get(route, {})
+            # NEW: read from coordinator.data
+            route_dict = (self.coordinator.data or {}).get(route, {}) if hasattr(self, "coordinator") else self.data.info.get(route, {})
             # if a specific direction configured use only that, else all directions
             directions = (
                 [self._direction]
@@ -327,7 +354,7 @@ class PublicTransportSensor(Entity):
 
     def update(self):
         """Get the latest data from opendata.ch and update the states."""
-        self.data.update()
+        # REMOVED network call: self.data.update()
         log_info(["Sensor Update:"], 0)
         log_info(["Name", self._name], 1)
         # Log the full configured selections as comma-separated lists

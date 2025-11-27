@@ -20,8 +20,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up a config entry and forward to platforms."""
     hass.data.setdefault(DOMAIN, {})
-    # Optional per-entry store for future use
-    hass.data[DOMAIN].setdefault(entry.entry_id, {})
+    hass.data[DOMAIN].setdefault(entry.entry_id, {})  # optional per-entry store
 
     # Reload this entry automatically when data/options change
     entry.async_on_unload(entry.add_update_listener(update_listener))
@@ -34,12 +33,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry by unloading all platforms."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
     if unload_ok:
-        # Clean per-entry storage
-        entry_store = hass.data.get(DOMAIN, {})
-        entry_store.pop(entry.entry_id, None)
-
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     return unload_ok
 
 
