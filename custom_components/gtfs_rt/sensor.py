@@ -233,13 +233,18 @@ class PublicTransportSensor(CoordinatorEntity, Entity):
         self.data = data
         self._name = name
         # normalize stop and route to lists for flexible config
+        # Accept either a list or a comma-separated string for stops/routes
         if isinstance(stop, list):
             self._stops = stop
+        elif isinstance(stop, str) and "," in stop:
+            self._stops = [s.strip() for s in stop.split(",") if s.strip()]
         else:
             self._stops = [stop]
 
         if isinstance(route, list):
             self._routes = route
+        elif isinstance(route, str) and "," in route:
+            self._routes = [r.strip() for r in route.split(",") if r.strip()]
         else:
             self._routes = [route]
 

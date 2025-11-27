@@ -121,13 +121,14 @@ if __name__ == "__main__":
             )
             sensors.append(
                 PublicTransportSensor(
-                    data,
-                    departure.get(CONF_STOP_ID),
-                    departure.get(CONF_ROUTE),
-                    departure.get(CONF_DIRECTION_ID, DEFAULT_DIRECTION),
-                    departure.get(CONF_ICON, DEFAULT_ICON),
-                    departure.get(CONF_SERVICE_TYPE, DEFAULT_SERVICE),
-                    departure.get(CONF_NAME),
+                    coordinator=None,
+                    data=data,
+                    stop=departure.get(CONF_STOP_ID),
+                    route=departure.get(CONF_ROUTE),
+                    direction=departure.get(CONF_DIRECTION_ID, DEFAULT_DIRECTION),
+                    icon=departure.get(CONF_ICON, DEFAULT_ICON),
+                    service_type=departure.get(CONF_SERVICE_TYPE, DEFAULT_SERVICE),
+                    name=departure.get(CONF_NAME),
                 )
             )
 

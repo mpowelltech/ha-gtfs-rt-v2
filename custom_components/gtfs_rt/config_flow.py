@@ -22,6 +22,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
+from homeassistant.helpers import entity_registry as er
 
 from .sensor import (
     CONF_TRIP_UPDATE_URL,
@@ -82,16 +83,13 @@ class GTFSRTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     "name": user_input["name"],
                     "route": user_input["route"],
                     "stopid": user_input["stopid"],
-                    "directionid": user_input.get("directionid", "0"),
+                    "directionid": user_input.get("directionid", "") or "0",
                     "icon": user_input.get("icon", "mdi:bus"),
                     "service_type": user_input.get("service_type", "Service"),
                 }
             )
             if user_input.get("add_another"):
-                # Show another departures form
                 return await self.async_step_departures()
-
-            # Finalize entry creation with data and initial options
             return self.async_create_entry(
                 title=self._data.get("name", "GTFS-RT"),
                 data=self._data,
@@ -100,12 +98,17 @@ class GTFSRTConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         schema = vol.Schema(
             {
-                vol.Required("name"): str,
-                vol.Required("route"): str,
-                vol.Required("stopid"): str,
-                vol.Optional("directionid", default="0"): str,
-                vol.Optional("icon", default="mdi:bus"): str,
-                vol.Optional("service_type", default="Service"): str,
+                vol.Required("name", description="Departure name (e.g., Park to City)"): str,
+                vol.Required("route", description="Route ID(s), comma-separated for multiple"): str,
+                vol.Required("stopid", description="Stop ID(s), comma-separated for multiple"): str,
+                vol.Optional("directionid", default=""): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[selector.SelectOptionDict(value="", label="Default (0)"), selector.SelectOptionDict(value="0", label="Direction 0"), selector.SelectOptionDict(value="1", label="Direction 1")],
+                        mode="dropdown",
+                    )
+                ),
+                vol.Optional("icon", default="mdi:bus"): selector.IconSelector(),
+                vol.Optional("service_type", default="Service", description="Service type (e.g., Train, Bus)"): str,
                 vol.Optional("add_another", default=False): bool,
             }
         )
@@ -205,25 +208,30 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 "name": user_input["name"],
                 "route": user_input["route"],
                 "stopid": user_input["stopid"],
-                "directionid": user_input.get("directionid", "0"),
+                "directionid": user_input.get("directionid", "") or "0",
                 "icon": user_input.get("icon", "mdi:bus"),
                 "service_type": user_input.get("service_type", "Service"),
             }
             self._options.setdefault("departures", []).append(dep)
-            # async_update_entry is synchronous, do not await
             self.hass.config_entries.async_update_entry(self.config_entry, options=self._options)
             if user_input.get("add_another"):
                 return await self.async_step_add()
+            await self.hass.config_entries.async_reload(self.config_entry.entry_id)
             return await self.async_step_init()
 
         schema = vol.Schema(
             {
-                vol.Required("name"): str,
-                vol.Required("route"): str,
-                vol.Required("stopid"): str,
-                vol.Optional("directionid", default="0"): str,
-                vol.Optional("icon", default="mdi:bus"): str,
-                vol.Optional("service_type", default="Service"): str,
+                vol.Required("name", description="Departure name (e.g., Park to City)"): str,
+                vol.Required("route", description="Route ID(s), comma-separated for multiple"): str,
+                vol.Required("stopid", description="Stop ID(s), comma-separated for multiple"): str,
+                vol.Optional("directionid", default=""): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[selector.SelectOptionDict(value="", label="Default (0)"), selector.SelectOptionDict(value="0", label="Direction 0"), selector.SelectOptionDict(value="1", label="Direction 1")],
+                        mode="dropdown",
+                    )
+                ),
+                vol.Optional("icon", default="mdi:bus"): selector.IconSelector(),
+                vol.Optional("service_type", default="Service", description="Service type (e.g., Train, Bus)"): str,
                 vol.Optional("add_another", default=False): bool,
             }
         )
@@ -243,8 +251,41 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
                 return await self.async_step_init()
 
             if action == "delete" and isinstance(dep_id, str):
+                # identify the removed departure dict
+                removed = next((d for d in departures if d.get("id") == dep_id), None)
                 self._options["departures"] = [d for d in departures if d.get("id") != dep_id]
                 self.hass.config_entries.async_update_entry(self.config_entry, options=self._options)
+                # remove associated entity from the entity registry (if present)
+                if removed is not None:
+                    def _slug(s: str) -> str:
+                        return "".join(c if c.isalnum() else "_" for c in str(s)).lower()
+
+                    # Mirror sensor's unique_id construction: split comma-separated lists
+                    route_val = removed.get("route") or ""
+                    stop_val = removed.get("stopid") or ""
+                    if isinstance(route_val, str) and "," in route_val:
+                        routes_part = "-".join([r.strip() for r in route_val.split(",") if r.strip()])
+                    else:
+                        routes_part = str(route_val)
+
+                    if isinstance(stop_val, str) and "," in stop_val:
+                        stops_part = "-".join([s.strip() for s in stop_val.split(",") if s.strip()])
+                    else:
+                        stops_part = str(stop_val)
+
+                    raw = f"gtfs_rt_{removed.get('name')}_{routes_part}_{stops_part}"
+                    unique_id = _slug(raw)
+                    ent_reg = er.async_get(self.hass)
+                    entity_id = ent_reg.async_get_entity_id("sensor", "gtfs_rt", unique_id)
+                    if entity_id:
+                        try:
+                            ent_reg.async_remove(entity_id)
+                        except Exception:
+                            # best-effort removal; ignore errors
+                            pass
+
+                # reload so platform removes the entity and entity registry updates
+                await self.hass.config_entries.async_reload(self.config_entry.entry_id)
                 return await self.async_step_manage()
 
             if action == "edit" and isinstance(dep_id, str):
@@ -285,27 +326,62 @@ class GTFSRTOptionsFlowHandler(config_entries.OptionsFlow):
         current = departures[idx]
 
         if user_input is not None:
+            # Remove old entity from registry before updating (to prevent orphaning)
+            def _slug(s: str) -> str:
+                return "".join(c if c.isalnum() else "_" for c in str(s)).lower()
+
+            route_val = current.get("route") or ""
+            stop_val = current.get("stopid") or ""
+            if isinstance(route_val, str) and "," in route_val:
+                routes_part = "-".join([r.strip() for r in route_val.split(",") if r.strip()])
+            else:
+                routes_part = str(route_val)
+            if isinstance(stop_val, str) and "," in stop_val:
+                stops_part = "-".join([s.strip() for s in stop_val.split(",") if s.strip()])
+            else:
+                stops_part = str(stop_val)
+
+            old_unique_id = _slug(f"gtfs_rt_{current.get('name')}_{routes_part}_{stops_part}")
+            ent_reg = er.async_get(self.hass)
+            old_entity_id = ent_reg.async_get_entity_id("sensor", "gtfs_rt", old_unique_id)
+            if old_entity_id:
+                try:
+                    ent_reg.async_remove(old_entity_id)
+                except Exception:
+                    pass
+
             departures[idx] = {
-                "id": self._edit_id,  # preserve id
+                "id": self._edit_id,
                 "name": user_input["name"],
                 "route": user_input["route"],
                 "stopid": user_input["stopid"],
-                "directionid": user_input.get("directionid", "0"),
+                "directionid": user_input.get("directionid", "") or "0",
                 "icon": user_input.get("icon", "mdi:bus"),
                 "service_type": user_input.get("service_type", "Service"),
             }
             self._options["departures"] = departures
             self.hass.config_entries.async_update_entry(self.config_entry, options=self._options)
+            await self.hass.config_entries.async_reload(self.config_entry.entry_id)
             self._edit_id = None
             return await self.async_step_manage()
 
+        direction_default = current.get("directionid", "0")
+        if direction_default == "0":
+            direction_default = ""
+
         schema = vol.Schema(
             {
-                vol.Required("name", default=current.get("name", "")): str,
-                vol.Required("route", default=current.get("route", "")): str,
-                vol.Required("stopid", default=current.get("stopid", "")): str,
-                vol.Optional("directionid", default=current.get("directionid", "0")): str,
-                vol.Optional("icon", default=current.get("icon", "mdi:bus")): str,
-                vol.Optional("service_type", default=current.get("service_type", "Service")): str,
+                vol.Required("name", default=current.get("name", ""), description="Departure name"): str,
+                vol.Required("route", default=current.get("route", ""), description="Route ID(s), comma-separated"): str,
+                vol.Required("stopid", default=current.get("stopid", ""), description="Stop ID(s), comma-separated"): str,
+                vol.Optional("directionid", default=direction_default): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[selector.SelectOptionDict(value="", label="Default (0)"), selector.SelectOptionDict(value="0", label="Direction 0"), selector.SelectOptionDict(value="1", label="Direction 1")],
+                        mode="dropdown",
+                    )
+                ),
+                vol.Optional("icon", default=current.get("icon", "mdi:bus")): selector.IconSelector(),
+                vol.Optional("service_type", default=current.get("service_type", "Service"), description="Service type"): str,
             }
         )
+        return self.async_show_form(step_id="edit", data_schema=schema)

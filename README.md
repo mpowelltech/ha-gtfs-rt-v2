@@ -19,11 +19,24 @@ It is based on the excellent work that has been done previously by @zacs and @ph
 
 ## Configuration
 
+### Option 1: User Interface (Recommended)
+
+1. Go to **Settings > Devices & Services > Integrations**
+2. Click **Create Integration** and search for "GTFS Realtime"
+3. Enter your GTFS-RT feed URLs and API credentials (if needed)
+4. Add one or more departures (routes and stops you want to track)
+5. Save and the integration will create sensors automatically
+
+You can manage departures after setup by opening the integration's **Options** menu:
+- **Add** new departures to track
+- **Manage** to edit or delete existing departures
+
+### Option 2: YAML Configuration (Legacy)
+
 Add the following to your `configuration.yaml` file:
 
 ```yaml
 # Example entry for Queensland, Australia
-
 sensor:
   - platform: gtfs_rt
     trip_update_url: 'https://gtfsrt.api.translink.com.au/api/realtime/SEQ/TripUpdates'
@@ -31,9 +44,6 @@ sensor:
     route_delimiter: '-'
     departures:
     - name: Ferny Grove Train
-      # `route` and `stopid` accept either a single value or a list of values.
-      # When a list is provided the sensor will show the earliest matching service
-      # across the configured routes/stops.
       route: BNFG
       stopid: 600196
       icon: mdi:train
@@ -43,8 +53,9 @@ sensor:
       stopid: 319665
       icon: mdi:ferry
       service_type: Ferry
-    - name: 1 0 7 Bus
-      route: 107
+    - name: Multiple Routes Bus
+      # Multiple routes or stops: provide comma-separated values
+      route: 107,108,109
       stopid: 4843
       icon: mdi:bus
       service_type: Bus
@@ -52,7 +63,6 @@ sensor:
 
 ```yaml
 # Example entry for Long Island Rail Road, New York
-
 sensor:
   - platform: gtfs_rt
     trip_update_url: 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr'
@@ -69,29 +79,33 @@ sensor:
 
 Configuration variables:
 
-- **trip_update_url** (*Required*): Provides route etas. See the **Finding Feeds** section at the bottom of the page for more details on how to find these
-- **vehicle_position_url** (*Optional*): Provides live position tracking on the home assistant map
-- **api_key_header** (*Optional*): If provided, this key will be included in the header, along with the api_key value. In not provided, the default of "Authorization" will be used (only if and api_key value is also given)
-- **api_key** (*Optional*): If provided, this key will be sent with API requests in an "Authorization" (or whatever value is specified in api_header_key) header.
-- **x_api_key** (*Optional*): If provided, this key will be sent with API requests in an "x_api_key" header.  Being maintained for legacy support only as it could also be specified in the api_header_key value
-- **route_delimiter** (*Optional*): If provided, the text in the feed's route id before the delimiter is used as the route id.  Useful if the provider incorporates calendar ids into their route ids.1
-- **departures** (*Required*): A list of routes and departure locations to watch
-- **name** (*Required*): The name of the sensor in HA.  When displaying on the map card HA generates the name using the first letters of the first 3 words.  So, 1<space>0<space>7<space>Bus shows as "107" on the map.  Different labels can be defined when displaying the sensor on an entiry card etc.
-- **route** (*Required*): The name of the gtfs route (if route_delimiter is used, the text before the delimiter)
- - **route** (*Required*): The name of the gtfs route (if `route_delimiter` is used, the text before the delimiter). Accepts either a single string or a YAML list of route ids. If a list is provided the sensor aggregates departures across those routes and returns the earliest match.
- - **stopid** (*Required*): The stopid for the location you want etas for. Accepts either a single string or a YAML list of stop ids (useful when a station has multiple platform stop ids).
-- **directionid** (*Optional*): Supports the direction_id from the GTFS feed trips.txt file, which indicates the direction of travel.  Use when the stops are direction neutral. **Caution:** Although added to the GTFS specification thein 2015, the direction_id field is still classified as *experimental*.  So there may be variations in implementation between providers or its use may be subject to change.
-- **icon** (*Optional*): The icon used in HA for the sensor (default is mdi:bus if non supplied)
-- **service_type** (*Optional*): The name used when created the "Next <service type>" attribute for the sensor in HA.  For example, Next Bus, Next Ferry etc etc (default is "Next Service" if non supplied)
+- **trip_update_url** (*Required*): URL of the GTFS-RT trip updates feed. See the **Finding Feeds** section for details.
+- **vehicle_position_url** (*Optional*): URL of the GTFS-RT vehicle positions feed for live map tracking.
+- **api_key** (*Optional*): API key for services requiring authentication. Will be sent in the "Authorization" header (or custom header if specified).
+- **x_api_key** (*Optional*): API key sent in the "x-api-key" header (legacy support).
+- **api_key_header** (*Optional*): Custom header name for the API key (default: "Authorization").
+- **route_delimiter** (*Optional*): Text to split on within the feed's route ID. Useful when providers embed calendar IDs in route IDs (e.g., "ROUTE-CALENDAR" → split on "-" to get "ROUTE").
+- **departures** (*Required*): List of routes and stops to monitor.
+  - **name** (*Required*): Human-readable name for the sensor (e.g., "Ferny Grove Train").
+  - **route** (*Required*): Route ID from the GTFS feed. Accepts a single value or comma-separated list for aggregation.
+  - **stopid** (*Required*): Stop ID from the GTFS feed. Accepts a single value or comma-separated list for aggregation.
+  - **directionid** (*Optional*): Filter by direction ID from the GTFS feed (e.g., "0" for outbound, "1" for inbound). Defaults to all directions. Omit to show all directions.
+  - **icon** (*Optional*): Material Design Icon for the sensor (default: "mdi:bus").
+  - **service_type** (*Optional*): Label for the service type (e.g., "Train", "Bus"). Used in attributes like "Next Train" (default: "Service").
 
-New attributes and behavior
+### Multi-Route and Multi-Stop Aggregation
 
-- When `route` or `stopid` is a list the sensor aggregates matching departures across all configured values and selects the earliest arrival. This means you can collapse multiple nearly-identical sensors (e.g. platform 3 vs 4, or two route variants that both serve your stop) into a single sensor that shows the earliest option.
-- The sensor's attributes include `Route` and `Stop ID` which list all configured values as comma-separated strings. Two new attributes are exposed when an earliest service is found:
-  - `Selected Route`: the route id from the configured list that produced the earliest arrival
-  - `Selected Stop`: the stop id from the configured list that produced the earliest arrival
+When `route` or `stopid` contains multiple values (comma-separated in YAML, or configured in the UI), the sensor will:
+1. Aggregate all matching departures across the specified routes and stops
+2. Show the **earliest arrival time** as the state
+3. Include attributes:
+   - `Route` / `Stop ID`: all configured values (comma-separated)
+   - `Selected Route` / `Selected Stop`: which specific route/stop produced the earliest arrival
 
-These changes are backward compatible: `route` and `stopid` may still be single strings as before.
+This is useful for scenarios like:
+- Multiple route variants serving the same stop (show earliest bus)
+- Multiple platforms at a station (show earliest train regardless of platform)
+- Flexible transfer options (show next option from any configured route/stop)
 
 ## Screenshot
 
